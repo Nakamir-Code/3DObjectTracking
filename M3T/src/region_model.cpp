@@ -50,7 +50,9 @@ bool RegionModel::SetUp() {
   }
 
   if (!DepthOffsetVariablesValid()) return false;
-  if (use_random_seed_ || !LoadModel()) {
+  if (load_only_) {
+    if (!LoadModel()) return false;
+  } else if (use_random_seed_ || !LoadModel()) {
     if (!GenerateModel()) return false;
     if (!SaveModel()) return false;
   }
@@ -285,8 +287,9 @@ bool RegionModel::LoadModel() {
   }
 
   // Load view data
-  size_t n_views;
+  size_t n_views = 0;
   ifs.read((char *)(&n_views), sizeof(n_views));
+  if (!ifs.good() || n_views == 0 || n_views > 100000) return false;
   views_.clear();
   views_.reserve(n_views);
   for (size_t i = 0; i < n_views; i++) {
@@ -295,6 +298,10 @@ bool RegionModel::LoadModel() {
     ifs.read((char *)(tv.data_points.data()), n_points_ * sizeof(DataPoint));
     ifs.read((char *)(tv.orientation.data()), sizeof(tv.orientation));
     ifs.read((char *)(&(tv.contour_length)), sizeof(tv.contour_length));
+    if (!ifs.good()) {
+      views_.clear();
+      return false;
+    }
     views_.push_back(std::move(tv));
   }
   ifs.close();
@@ -344,9 +351,10 @@ void RegionModel::SaveAssociatedBodyData(std::ofstream *ofs) const {
 }
 
 bool RegionModel::LoadAssociatedBodyData(std::ifstream *ifs) {
-  size_t num_associated_bodies;
+  size_t num_associated_bodies = 0;
   ifs->read((char *)(&num_associated_bodies), sizeof(num_associated_bodies));
-  if (num_associated_bodies != associated_body_ptrs_.size()) return false;
+  if (!ifs->good() || num_associated_bodies != associated_body_ptrs_.size())
+    return false;
 
   std::vector<std::vector<std::shared_ptr<Body>>> associated_body_ptr_vectors{
       fixed_body_ptrs_, fixed_same_region_body_ptrs_, movable_body_ptrs_,
@@ -354,7 +362,8 @@ bool RegionModel::LoadAssociatedBodyData(std::ifstream *ifs) {
 
   for (auto &associated_body_ptr_vector : associated_body_ptr_vectors) {
     ifs->read((char *)(&num_associated_bodies), sizeof(num_associated_bodies));
-    if (num_associated_bodies != associated_body_ptr_vector.size())
+    if (!ifs->good() ||
+        num_associated_bodies != associated_body_ptr_vector.size())
       return false;
     for (const auto &associated_body_ptr : associated_body_ptr_vector)
       if (!LoadBodyData(associated_body_ptr, ifs)) return false;

@@ -35,8 +35,10 @@ bool Body::SetUp() {
   set_up_ = false;
   if (!metafile_path_.empty())
     if (!LoadMetaData()) return false;
-  if (!LoadMeshData()) return false;
-  if (!CalculateMaximumBodyDiameter()) return false;
+  if (!geometry_path_.empty()) {
+    if (!LoadMeshData()) return false;
+    if (!CalculateMaximumBodyDiameter()) return false;
+  }
   set_up_ = true;
   return true;
 }
@@ -71,6 +73,20 @@ void Body::set_geometry2body_pose(const Transform3fA &geometry2body_pose) {
   geometry2world_pose_ = body2world_pose_ * geometry2body_pose_;
   world2geometry_pose_ = geometry2world_pose_.inverse();
   set_up_ = false;
+}
+
+void Body::AdoptGeometryMetadata(float geometry_unit_in_meter,
+                                 bool geometry_counterclockwise,
+                                 bool geometry_enable_culling,
+                                 float maximum_body_diameter,
+                                 const Transform3fA &geometry2body_pose) {
+  geometry_unit_in_meter_ = geometry_unit_in_meter;
+  geometry_counterclockwise_ = geometry_counterclockwise;
+  geometry_enable_culling_ = geometry_enable_culling;
+  maximum_body_diameter_ = maximum_body_diameter;
+  geometry2body_pose_ = geometry2body_pose;
+  geometry2world_pose_ = body2world_pose_ * geometry2body_pose_;
+  world2geometry_pose_ = geometry2world_pose_.inverse();
 }
 
 void Body::set_id(IDType id_type, uchar id) {

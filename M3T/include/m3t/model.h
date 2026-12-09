@@ -84,6 +84,7 @@ class Model {
   void set_stride_depth_offset(float stride_depth_offset);
   void set_use_random_seed(bool use_random_seed);
   void set_image_size(int image_size);
+  void set_load_only(bool load_only);
 
   // Getters
   const std::string &name() const;
@@ -97,6 +98,7 @@ class Model {
   float stride_depth_offset() const;
   bool use_random_seed() const;
   int image_size() const;
+  bool load_only() const;
   bool set_up() const;
 
  protected:
@@ -165,6 +167,7 @@ class Model {
   float stride_depth_offset_ = 0.002f;
   bool use_random_seed_ = false;
   int image_size_ = 2000;
+  bool load_only_ = false;
   bool set_up_ = false;
 };
 

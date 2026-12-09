@@ -7,9 +7,16 @@ project(M3T)
 
 # Options
 # =============================================================================
+option(M3T_BUILD_HEADLESS "Build minimal headless region-tracking shared library without OpenGL/OpenCV" OFF)
+option(M3T_BUILD_CACHEGEN "Build offline model cache generator CLI" OFF)
 option(USE_AZURE_KINECT "Use Azure Kinect" ON)
 option(USE_REALSENSE "Use RealSense D435" ON)
 option(USE_GTEST "Use gtest" ON)
+
+if (M3T_BUILD_HEADLESS AND NOT M3T_BUILD_CACHEGEN)
+    add_subdirectory(headless)
+    return()
+endif ()
 
 
 # Libraries
@@ -133,6 +140,9 @@ endif ()
 # Directories
 # =============================================================================
 add_subdirectory(src)
+if (M3T_BUILD_HEADLESS OR M3T_BUILD_CACHEGEN)
+    add_subdirectory(headless)
+endif ()
 add_subdirectory(test)
 add_subdirectory(examples)
 add_subdirectory(doc)

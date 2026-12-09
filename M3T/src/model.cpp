@@ -57,6 +57,11 @@ void Model::set_image_size(int image_size) {
   set_up_ = false;
 }
 
+void Model::set_load_only(bool load_only) {
+  load_only_ = load_only;
+  set_up_ = false;
+}
+
 const std::string &Model::name() const { return name_; }
 
 const std::filesystem::path &Model::metafile_path() const {
@@ -82,6 +87,8 @@ float Model::stride_depth_offset() const { return stride_depth_offset_; }
 bool Model::use_random_seed() const { return use_random_seed_; }
 
 int Model::image_size() const { return image_size_; }
+
+bool Model::load_only() const { return load_only_; }
 
 bool Model::set_up() const { return set_up_; }
 
@@ -246,6 +253,24 @@ bool Model::LoadModelParameters(int version_id, char model_type,
   ifs->read((char *)(&stride_depth_offset), sizeof(stride_depth_offset));
   ifs->read((char *)(&use_random_seed_file), sizeof(use_random_seed_file));
   ifs->read((char *)(&image_size_file), sizeof(image_size_file));
+  if (!ifs->good()) return false;
+  if (load_only_) {
+    if (!std::isfinite(sphere_radius_file) || sphere_radius_file <= 0.0f ||
+        n_divides_file < 0 || n_divides_file > 8 || n_points_file <= 0 ||
+        n_points_file > 10000 || !std::isfinite(max_radius_depth_offset) ||
+        max_radius_depth_offset < 0.0f || !std::isfinite(stride_depth_offset) ||
+        stride_depth_offset <= 0.0f || image_size_file <= 0) {
+      return false;
+    }
+    sphere_radius_ = sphere_radius_file;
+    n_divides_ = n_divides_file;
+    n_points_ = n_points_file;
+    max_radius_depth_offset_ = max_radius_depth_offset;
+    stride_depth_offset_ = stride_depth_offset;
+    use_random_seed_ = use_random_seed_file;
+    image_size_ = image_size_file;
+    return DepthOffsetVariablesValid();
+  }
   return sphere_radius_file == sphere_radius_ && n_divides_file == n_divides_ &&
          n_points_file >= n_points_ &&
          max_radius_depth_offset == max_radius_depth_offset_ &&
@@ -253,6 +278,13 @@ bool Model::LoadModelParameters(int version_id, char model_type,
          use_random_seed_file == use_random_seed_ &&
          image_size_file == image_size_;
 }
+
+namespace {
+std::string ExtractPortableFilename(const std::string &path) {
+  const auto pos = path.find_last_of("/\\");
+  return pos == std::string::npos ? path : path.substr(pos + 1);
+}
+}  // namespace
 
 bool Model::LoadBodyData(const std::shared_ptr<Body> &body_ptr,
                          std::ifstream *ifs) const {
@@ -265,6 +297,7 @@ bool Model::LoadBodyData(const std::shared_ptr<Body> &body_ptr,
   float maximum_body_diameter;
   Transform3fA geometry2body_pose;
   ifs->read((char *)(&geometry_path_length), sizeof(geometry_path_length));
+  if (!ifs->good() || geometry_path_length > 65536) return false;
   geometry_path_string.resize(geometry_path_length);
   ifs->read((char *)(geometry_path_string.data()), geometry_path_length);
   ifs->read((char *)(&geometry_unit_in_meter), sizeof(geometry_unit_in_meter));
@@ -274,8 +307,28 @@ bool Model::LoadBodyData(const std::shared_ptr<Body> &body_ptr,
             sizeof(geometry_enable_culling));
   ifs->read((char *)(&maximum_body_diameter), sizeof(maximum_body_diameter));
   ifs->read((char *)(geometry2body_pose.data()), sizeof(geometry2body_pose));
-  return Equivalent(std::filesystem::path{geometry_path_string},
-                    body_ptr->geometry_path()) &&
+  if (!ifs->good()) return false;
+  if (load_only_ && body_ptr->geometry_path().empty()) {
+    if (!std::isfinite(geometry_unit_in_meter) ||
+        geometry_unit_in_meter <= 0.0f ||
+        !std::isfinite(maximum_body_diameter) ||
+        maximum_body_diameter <= 0.0f ||
+        !geometry2body_pose.matrix().allFinite() ||
+        std::abs(geometry2body_pose.linear().determinant()) < 1e-6f) {
+      return false;
+    }
+    body_ptr->AdoptGeometryMetadata(
+        geometry_unit_in_meter, geometry_counterclockwise,
+        geometry_enable_culling, maximum_body_diameter, geometry2body_pose);
+    return true;
+  }
+  const bool path_matches =
+      Equivalent(std::filesystem::path{geometry_path_string},
+                 body_ptr->geometry_path()) ||
+      (!geometry_path_string.empty() &&
+       ExtractPortableFilename(geometry_path_string) ==
+           ExtractPortableFilename(body_ptr->geometry_path().string()));
+  return path_matches &&
          geometry_unit_in_meter == body_ptr->geometry_unit_in_meter() &&
          geometry_counterclockwise == body_ptr->geometry_counterclockwise() &&
          geometry_enable_culling == body_ptr->geometry_enable_culling() &&

@@ -50,7 +50,9 @@ bool DepthModel::SetUp() {
   }
 
   if (!DepthOffsetVariablesValid()) return false;
-  if (use_random_seed_ || !LoadModel()) {
+  if (load_only_) {
+    if (!LoadModel()) return false;
+  } else if (use_random_seed_ || !LoadModel()) {
     if (!GenerateModel()) return false;
     if (!SaveModel()) return false;
   }
@@ -241,8 +243,9 @@ bool DepthModel::LoadModel() {
   }
 
   // Load view data
-  size_t n_views;
+  size_t n_views = 0;
   ifs.read((char *)(&n_views), sizeof(n_views));
+  if (!ifs.good() || n_views == 0 || n_views > 100000) return false;
   views_.clear();
   views_.reserve(n_views);
   for (size_t i = 0; i < n_views; i++) {
@@ -251,6 +254,10 @@ bool DepthModel::LoadModel() {
     ifs.read((char *)(tv.data_points.data()), n_points_ * sizeof(DataPoint));
     ifs.read((char *)(tv.orientation.data()), sizeof(tv.orientation));
     ifs.read((char *)(&(tv.surface_area)), sizeof(tv.surface_area));
+    if (!ifs.good()) {
+      views_.clear();
+      return false;
+    }
     views_.push_back(std::move(tv));
   }
   ifs.close();
@@ -291,9 +298,10 @@ void DepthModel::SaveOcclusionBodyData(std::ofstream *ofs) const {
 }
 
 bool DepthModel::LoadOcclusionBodyData(std::ifstream *ifs) {
-  size_t num_occlusion_bodies;
+  size_t num_occlusion_bodies = 0;
   ifs->read((char *)(&num_occlusion_bodies), sizeof(num_occlusion_bodies));
-  if (num_occlusion_bodies != occlusion_body_ptrs_.size()) return false;
+  if (!ifs->good() || num_occlusion_bodies != occlusion_body_ptrs_.size())
+    return false;
   for (const auto &occlusion_body_ptr : occlusion_body_ptrs_)
     if (!LoadBodyData(occlusion_body_ptr, ifs)) return false;
   return true;

@@ -4,6 +4,7 @@
 doc/html
 !/include/
 !/src/
+!/headless/
 !/third_party/
 !/test/
 !/examples/

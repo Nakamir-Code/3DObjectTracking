@@ -1,0 +1,264 @@
+name: Build M3T Native NuGet
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch, tag, or commit SHA to build
+        type: string
+        required: false
+      version:
+        description: NuGet package version (e.g. 1.0.0-alpha.1)
+        type: string
+        required: true
+      packageId:
+        description: NuGet package ID
+        type: string
+        default: M3T
+      nugetSource:
+        description: NuGet push source URL
+        type: string
+        required: false
+      upload:
+        description: Push package to nugetSource
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  EIGEN_VERSION: 3.4.0
+  EIGEN_SHA256: 8586084f71f9bde545ee7fa6d00288b264a2b7ac3607b974e54d13e7162c1c72
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch || github.ref }}
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Download Eigen ${{ env.EIGEN_VERSION }} (MPL-2.0)
+        run: |
+          curl -sSL -o eigen.tar.gz "https://gitlab.com/libeigen/eigen/-/archive/${EIGEN_VERSION}/eigen-${EIGEN_VERSION}.tar.gz"
+          echo "${EIGEN_SHA256}  eigen.tar.gz" | sha256sum -c -
+          tar -xzf eigen.tar.gz
+
+      - name: Build Android arm64-v8a and x86_64
+        run: |
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          STRIP="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+          READELF="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          for pair in "arm64-v8a:android-arm64" "x86_64:android-x64"; do
+            ABI="${pair%%:*}"
+            RID="${pair##*:}"
+            cmake -S M3T/headless -B "build/${RID}" -G Ninja \
+              -DCMAKE_TOOLCHAIN_FILE="$NDK_DIR/build/cmake/android.toolchain.cmake" \
+              -DANDROID_ABI="$ABI" \
+              -DANDROID_PLATFORM=android-29 \
+              -DANDROID_STL=c++_static \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DM3T_BUILD_HEADLESS=ON \
+              -DM3T_BUILD_CACHEGEN=OFF \
+              -DM3T_EIGEN3_INCLUDE_DIR="$PWD/eigen-${EIGEN_VERSION}"
+            cmake --build "build/${RID}" --parallel
+            "$STRIP" --strip-unneeded "build/${RID}/libm3t.so"
+            ls -lh "build/${RID}/libm3t.so"
+            "$READELF" -d "build/${RID}/libm3t.so" | grep NEEDED
+          done
+
+      - name: Upload Android natives
+        uses: actions/upload-artifact@v4
+        with:
+          name: natives-android
+          path: |
+            build/android-arm64/libm3t.so
+            build/android-x64/libm3t.so
+
+  # Pin ubuntu-22.04 so linux-x64 stays compatible with Ubuntu 22.04/24.04 and .NET 10 containers (glibc <= 2.35).
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch || github.ref }}
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Download Eigen ${{ env.EIGEN_VERSION }} (MPL-2.0)
+        run: |
+          curl -sSL -o eigen.tar.gz "https://gitlab.com/libeigen/eigen/-/archive/${EIGEN_VERSION}/eigen-${EIGEN_VERSION}.tar.gz"
+          echo "${EIGEN_SHA256}  eigen.tar.gz" | sha256sum -c -
+          tar -xzf eigen.tar.gz
+
+      - name: Build Linux x64
+        run: |
+          cmake -S M3T/headless -B build/linux-x64 -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DM3T_BUILD_HEADLESS=ON \
+            -DM3T_BUILD_CACHEGEN=OFF \
+            -DM3T_EIGEN3_INCLUDE_DIR="$PWD/eigen-${EIGEN_VERSION}"
+          cmake --build build/linux-x64 --parallel
+          strip --strip-unneeded build/linux-x64/libm3t.so
+          ls -lh build/linux-x64/libm3t.so
+          readelf -V build/linux-x64/libm3t.so | grep -oE 'GLIBC_[0-9.]+' | sort -u
+
+      - name: Upload Linux native
+        uses: actions/upload-artifact@v4
+        with:
+          name: natives-linux
+          path: build/linux-x64/libm3t.so
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch || github.ref }}
+
+      - name: Download Eigen ${{ env.EIGEN_VERSION }} (MPL-2.0)
+        shell: pwsh
+        run: |
+          curl.exe -sSL -o eigen.tar.gz "https://gitlab.com/libeigen/eigen/-/archive/$env:EIGEN_VERSION/eigen-$env:EIGEN_VERSION.tar.gz"
+          $hash = (Get-FileHash eigen.tar.gz -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:EIGEN_SHA256) { throw "Eigen SHA256 mismatch: $hash" }
+          tar -xzf eigen.tar.gz
+
+      - name: Build Windows x64 and ARM64 (/MT static CRT)
+        shell: pwsh
+        run: |
+          foreach ($pair in @(@("x64", "win-x64"), @("ARM64", "win-arm64"))) {
+            $arch = $pair[0]; $rid = $pair[1]
+            cmake -S M3T/headless -B "build/$rid" -A $arch `
+              -DM3T_BUILD_HEADLESS=ON `
+              -DM3T_BUILD_CACHEGEN=OFF `
+              -DM3T_EIGEN3_INCLUDE_DIR="$PWD\eigen-$env:EIGEN_VERSION"
+            cmake --build "build/$rid" --config Release --parallel
+            Get-Item "build/$rid/Release/m3t.dll" | Format-Table Name, Length
+          }
+
+      - name: Upload Windows natives
+        uses: actions/upload-artifact@v4
+        with:
+          name: natives-windows
+          path: |
+            build/win-x64/Release/m3t.dll
+            build/win-arm64/Release/m3t.dll
+
+  pack:
+    needs: [build-android, build-linux, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch || github.ref }}
+
+      - name: Download native artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Stage NuGet layout and pack
+        env:
+          PKG_ID: ${{ inputs.packageId }}
+          PKG_VER: ${{ inputs.version }}
+          REPO_URL: https://github.com/${{ github.repository }}
+        run: |
+          mkdir -p pkg/runtimes/android-arm64/native
+          mkdir -p pkg/runtimes/android-x64/native
+          mkdir -p pkg/runtimes/linux-x64/native
+          mkdir -p pkg/runtimes/win-x64/native
+          mkdir -p pkg/runtimes/win-arm64/native
+          mkdir -p pkg/buildTransitive
+
+          cp artifacts/natives-android/android-arm64/libm3t.so pkg/runtimes/android-arm64/native/
+          cp artifacts/natives-android/android-x64/libm3t.so pkg/runtimes/android-x64/native/
+          cp artifacts/natives-linux/libm3t.so pkg/runtimes/linux-x64/native/
+          cp artifacts/natives-windows/win-x64/Release/m3t.dll pkg/runtimes/win-x64/native/
+          cp artifacts/natives-windows/win-arm64/Release/m3t.dll pkg/runtimes/win-arm64/native/
+          cp LICENSE pkg/LICENSE.txt
+
+          cat > "pkg/buildTransitive/${PKG_ID}.targets" <<EOF
+          <Project>
+            <!-- Strip mobile RID assets during desktop builds without a specific RID. -->
+            <Target Name="M3tRemoveNonDesktopRids"
+                    Condition="'\$(TargetPlatformIdentifier)' == '' Or '\$(TargetPlatformIdentifier)' == 'windows'"
+                    AfterTargets="ResolvePackageAssets"
+                    BeforeTargets="ResolveLockFileCopyLocalFiles">
+              <ItemGroup>
+                <_M3tNonDesktopNative Include="@(RuntimeTargetsCopyLocalItems)"
+                                      Condition="'%(NuGetPackageId)' == '${PKG_ID}' And !\$([System.Text.RegularExpressions.Regex]::IsMatch('%(RuntimeIdentifier)', '^(win|linux|osx)'))" />
+                <RuntimeTargetsCopyLocalItems Remove="@(_M3tNonDesktopNative)" />
+              </ItemGroup>
+            </Target>
+
+            <!-- Never allow Android builds to fall back through the RID graph to desktop glibc binaries. -->
+            <Target Name="M3tRemoveNonAndroidRids"
+                    Condition="'\$(TargetPlatformIdentifier)' == 'android'"
+                    AfterTargets="ResolvePackageAssets"
+                    BeforeTargets="ResolveLockFileCopyLocalFiles">
+              <ItemGroup>
+                <_M3tNonAndroidNative Include="@(NativeCopyLocalItems)"
+                                      Condition="'%(NuGetPackageId)' == '${PKG_ID}' And !\$([System.String]::Copy('%(PathInPackage)').StartsWith('runtimes/android-'))" />
+                <_M3tNonAndroidNative Include="@(RuntimeTargetsCopyLocalItems)"
+                                      Condition="'%(NuGetPackageId)' == '${PKG_ID}' And !\$([System.String]::Copy('%(PathInPackage)').StartsWith('runtimes/android-'))" />
+                <NativeCopyLocalItems Remove="@(_M3tNonAndroidNative)" />
+                <RuntimeTargetsCopyLocalItems Remove="@(_M3tNonAndroidNative)" />
+              </ItemGroup>
+            </Target>
+          </Project>
+          EOF
+
+          cat > pkg/pack.csproj <<'EOF'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <TargetFramework>net10.0</TargetFramework>
+              <IncludeBuildOutput>false</IncludeBuildOutput>
+              <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+              <NoWarn>$(NoWarn);NU5128</NoWarn>
+              <PackageId>$(PkgId)</PackageId>
+              <Version>$(PkgVer)</Version>
+              <Authors>DLR-RM</Authors>
+              <Description>Headless region-only M3T 3D object tracker native runtime (Android ARM64/x64, Windows x64/ARM64, Linux x64). Built with EIGEN_MPL2_ONLY (M3T MIT, Eigen MPL-2.0).</Description>
+              <PackageLicenseExpression>MIT AND MPL-2.0</PackageLicenseExpression>
+              <RepositoryUrl>$(RepoUrl)</RepositoryUrl>
+            </PropertyGroup>
+            <ItemGroup>
+              <None Include="runtimes/**" Pack="true" PackagePath="runtimes/" />
+              <None Include="buildTransitive/**" Pack="true" PackagePath="buildTransitive/" />
+              <None Include="LICENSE.txt" Pack="true" PackagePath="" />
+            </ItemGroup>
+          </Project>
+          EOF
+
+          dotnet pack pkg/pack.csproj -o out -p:PkgId="$PKG_ID" -p:PkgVer="$PKG_VER" -p:RepoUrl="$REPO_URL"
+          ls -lh out/
+
+      - name: Upload NuGet package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuget-${{ inputs.packageId }}-${{ inputs.version }}
+          path: out/*.nupkg
+
+      - name: Push to NuGet source
+        if: inputs.upload && inputs.nugetSource != ''
+        run: |
+          dotnet nuget push out/*.nupkg \
+            --source "${{ inputs.nugetSource }}" \
+            --api-key "${{ secrets.GITHUB_TOKEN }}" \
+            --no-symbols
