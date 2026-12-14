@@ -133,6 +133,7 @@ M3T_C_API m3t_status_t m3t_track_step(m3t_handle_t handle,
                                       m3t_diagnostics_t *out_diag);
 
 // Commits color histograms from the given image and pose (or last pose if cam_from_geom is NULL).
+// If image_data is NULL, reuses the image converted by the previous call (not kept for BGR24).
 // Pass reinitialize != 0 after acquisition; pass 0 for incremental tracking adaptation.
 M3T_C_API m3t_status_t m3t_commit_histograms(
     m3t_handle_t handle, const uint8_t *image_data, int32_t stride_bytes,
