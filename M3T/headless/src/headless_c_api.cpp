@@ -115,12 +115,22 @@ void WriteRowMajorPose(const m3t::Transform3fA &T, float *out16) {
 bool BindImageAsBgr(const uint8_t *image_data, int32_t stride_bytes,
                     m3t_pixel_format_t format, int w, int h,
                     std::vector<uint8_t> *scratch, cv::Mat *out_bgr) {
-  if (!image_data || w <= 0 || h <= 0) return false;
+  if (w <= 0 || h <= 0) return false;
+  if (!image_data) {
+    if (scratch->empty()) return false;
+    *out_bgr = cv::Mat(h, w, CV_8UC3, scratch->data(), size_t(w) * 3);
+    return true;
+  }
+  const auto fail = [&] {
+    scratch->clear();
+    return false;
+  };
   if (format == M3T_PIXEL_BGR24) {
     const int min_stride = w * 3;
     const size_t stride =
         (stride_bytes <= 0) ? size_t(min_stride) : size_t(stride_bytes);
-    if (stride < size_t(min_stride)) return false;
+    if (stride < size_t(min_stride)) return fail();
+    scratch->clear();
     *out_bgr =
         cv::Mat(h, w, CV_8UC3, const_cast<uint8_t *>(image_data), stride);
     return true;
@@ -133,7 +143,7 @@ bool BindImageAsBgr(const uint8_t *image_data, int32_t stride_bytes,
     const int min_stride = w * 3;
     const size_t stride =
         (stride_bytes <= 0) ? size_t(min_stride) : size_t(stride_bytes);
-    if (stride < size_t(min_stride)) return false;
+    if (stride < size_t(min_stride)) return fail();
     for (int y = 0; y < h; ++y) {
       const uint8_t *src = image_data + size_t(y) * stride;
       uint8_t *out = dst + size_t(y) * size_t(w) * 3;
@@ -147,7 +157,7 @@ bool BindImageAsBgr(const uint8_t *image_data, int32_t stride_bytes,
     const int min_stride = w * 4;
     const size_t stride =
         (stride_bytes <= 0) ? size_t(min_stride) : size_t(stride_bytes);
-    if (stride < size_t(min_stride)) return false;
+    if (stride < size_t(min_stride)) return fail();
     const int b_idx = (format == M3T_PIXEL_RGBA32) ? 2 : 0;
     const int r_idx = (format == M3T_PIXEL_RGBA32) ? 0 : 2;
     for (int y = 0; y < h; ++y) {
@@ -160,9 +170,9 @@ bool BindImageAsBgr(const uint8_t *image_data, int32_t stride_bytes,
       }
     }
   } else if (format == M3T_PIXEL_NV12) {
-    if ((w & 1) != 0 || (h & 1) != 0) return false;
+    if ((w & 1) != 0 || (h & 1) != 0) return fail();
     const size_t stride = (stride_bytes <= 0) ? size_t(w) : size_t(stride_bytes);
-    if (stride < size_t(w)) return false;
+    if (stride < size_t(w)) return fail();
     const uint8_t *uv_plane = image_data + stride * size_t(h);
     for (int y = 0; y < h; ++y) {
       const uint8_t *y_row = image_data + size_t(y) * stride;
@@ -184,7 +194,7 @@ bool BindImageAsBgr(const uint8_t *image_data, int32_t stride_bytes,
       }
     }
   } else {
-    return false;
+    return fail();
   }
 
   *out_bgr = cv::Mat(h, w, CV_8UC3, dst, size_t(w) * 3);
@@ -532,6 +542,7 @@ M3T_C_API m3t_status_t m3t_set_intrinsics(m3t_handle_t handle,
   if (!handle || !ValidateIntrinsics(intrinsics)) return M3T_ERR_INVALID_ARG;
   try {
     handle->intrinsics = *intrinsics;
+    handle->bgr_scratch.clear();
     m3t::Intrinsics m3t_intr{intrinsics->fx, intrinsics->fy,    intrinsics->cx,
                              intrinsics->cy, intrinsics->width, intrinsics->height};
     handle->cam->SetIntrinsics(m3t_intr);
@@ -661,7 +672,8 @@ M3T_C_API m3t_status_t m3t_commit_histograms(
     m3t_handle_t handle, const uint8_t *image_data, int32_t stride_bytes,
     m3t_pixel_format_t format, const float *cam_from_geom_row_major_16,
     int32_t reinitialize) {
-  if (!handle || !image_data) return M3T_ERR_INVALID_ARG;
+  if (!handle || (!image_data && handle->bgr_scratch.empty()))
+    return M3T_ERR_INVALID_ARG;
   if (!reinitialize && !handle->histograms_initialized)
     return M3T_ERR_NOT_INITIALIZED;
 
